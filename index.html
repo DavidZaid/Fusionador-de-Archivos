@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fusionador Pro - Versión Final Limpia</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+    <script src="https://unpkg.com/docx-preview@0.1.15/dist/docx-preview.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.js"></script>
+
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; background: #f0f2f5; }
+        .card { background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.1); }
+        h1 { color: #1a73e8; text-align: center; }
+        .drop-zone { border: 2px dashed #1a73e8; padding: 30px; text-align: center; border-radius: 10px; background: #f8fbff; cursor: pointer; margin-bottom: 20px; }
+        .file-list { list-style: none; padding: 0; }
+        .file-item { display: flex; align-items: center; padding: 12px; border: 1px solid #e0e0e0; margin-bottom: 8px; background: #fff; border-radius: 6px; }
+        .handle { cursor: move; margin-right: 15px; color: #aaa; font-size: 20px; }
+        .file-name { flex: 1; font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+        .badge { padding: 4px 10px; border-radius: 4px; font-size: 11px; color: white; margin-left: 10px; font-weight: bold; }
+        .bg-pdf { background: #d93025; } .bg-word { background: #1a73e8; }
+        .btn-merge { width: 100%; background: #1a73e8; color: white; border: none; padding: 15px; border-radius: 8px; font-size: 16px; font-weight: 600; cursor: pointer; }
+        .btn-merge:disabled { background: #bdc1c6; }
+        #progress { margin-top: 15px; text-align: center; font-weight: bold; color: #174ea6; }
+        
+        /* Contenedor de renderizado: IMPORTANTE para evitar superposición */
+        #temp-box { 
+            position: absolute; 
+            top: 0; 
+            left: -9999px; 
+            width: 800px; 
+            background: white;
+            padding: 0;
+            margin: 0;
+        }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h1>🛠️ Fusionador de Archivos Pro</h1>
+    <div class="drop-zone" onclick="document.getElementById('fileInput').click()">
+        <p>Selecciona archivos <b>PDF o Word</b></p>
+        <input type="file" id="fileInput" multiple accept=".pdf,.docx" style="display:none">
+    </div>
+    <ul id="fileList" class="file-list"></ul>
+    <button id="mergeBtn" class="btn-merge" disabled>🔗 Unir Documentos (Versión Limpia)</button>
+    <div id="progress"></div>
+</div>
+
+<div id="temp-box"></div>
+
+<script>
+    const fileInput = document.getElementById('fileInput');
+    const fileList = document.getElementById('fileList');
+    const mergeBtn = document.getElementById('mergeBtn');
+    const progress = document.getElementById('progress');
+    const tempBox = document.getElementById('temp-box');
+
+    let filesArray = [];
+
+    new Sortable(fileList, {
+        animation: 150, handle: '.handle',
+        onEnd: () => {
+            const newOrder = [];
+            fileList.querySelectorAll('.file-item').forEach(el => {
+                newOrder.push(filesArray.find(f => f.id == el.dataset.id));
+            });
+            filesArray = newOrder;
+        }
+    });
+
+    fileInput.onchange = (e) => {
+        Array.from(e.target.files).forEach(file => {
+            file.id = Math.random().toString(36).substr(2, 9);
+            filesArray.push(file);
+        });
+        render();
+    };
+
+    function render() {
+        fileList.innerHTML = filesArray.map(f => `
+            <li class="file-item" data-id="${f.id}">
+                <span class="handle">☰</span>
+                <span class="file-name">${f.name}</span>
+                <span class="badge ${f.name.toLowerCase().endsWith('.pdf') ? 'bg-pdf' : 'bg-word'}">
+                    ${f.name.split('.').pop().toUpperCase()}
+                </span>
+            </li>
+        `).join('');
+        mergeBtn.disabled = filesArray.length < 2;
+    }
+
+    mergeBtn.onclick = async () => {
+        mergeBtn.disabled = true;
+        progress.textContent = "⌛ Procesando... Por favor espera.";
+        
+        try {
+            const finalDoc = await PDFLib.PDFDocument.create();
+
+            for (const file of filesArray) {
+                const isPdf = file.name.toLowerCase().endsWith('.pdf');
+                progress.textContent = `Procesando: ${file.name}...`;
+                
+                if (isPdf) {
+                    const bytes = await file.arrayBuffer();
+                    const doc = await PDFLib.PDFDocument.load(bytes);
+                    const pages = await finalDoc.copyPages(doc, doc.getPageIndices());
+                    pages.forEach(p => finalDoc.addPage(p));
+                } else {
+                    const wordPdfBytes = await convertWordToCleanPdf(file);
+                    const doc = await PDFLib.PDFDocument.load(wordPdfBytes);
+                    const pages = await finalDoc.copyPages(doc, doc.getPageIndices());
+                    pages.forEach(p => finalDoc.addPage(p));
+                }
+            }
+
+            const mergedBytes = await finalDoc.save();
+            saveAs(new Blob([mergedBytes]), "proyecto_fusionado.pdf");
+            progress.textContent = "✅ ¡Fusionado con éxito!";
+        } catch (e) {
+            progress.textContent = "❌ Error: " + e.message;
+            console.error(e);
+        }
+        mergeBtn.disabled = false;
+    };
+
+    async function convertWordToCleanPdf(file) {
+        tempBox.innerHTML = "";
+        const buffer = await file.arrayBuffer();
+        
+        // Renderizar Word en el contenedor oculto
+        await window.docx.renderAsync(buffer, tempBox);
+        await new Promise(r => setTimeout(r, 2000)); // Espera extendida para asegurar carga de imágenes
+
+        const canvas = await html2canvas(tempBox, {
+            scale: 2,
+            useCORS: true,
+            logging: false,
+            backgroundColor: "#ffffff"
+        });
+
+        const { jsPDF } = window.jspdf;
+        const pdf = new jsPDF('p', 'mm', 'a4');
+        const pageWidth = pdf.internal.pageSize.getWidth();
+        const pageHeight = pdf.internal.pageSize.getHeight();
+        
+        // Calculamos cuántos píxeles del canvas caben en una página A4
+        const imgWidthPx = canvas.width;
+        const pageHeightPx = (pageHeight * imgWidthPx) / pageWidth;
+        
+        let currentY = 0;
+
+        while (currentY < canvas.height) {
+            if (currentY > 0) pdf.addPage();
+
+            // Altura de lo que vamos a cortar
+            let sHeight = Math.min(pageHeightPx, canvas.height - currentY);
+            
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = imgWidthPx;
+            tempCanvas.height = pageHeightPx; // Forzamos altura de página A4
+            const ctx = tempCanvas.getContext('2d');
+            
+            // Llenar fondo de blanco para evitar transparencias
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, tempCanvas.width, tempCanvas.height);
+            
+            // DIBUJAR: Tomamos un trozo del canvas original y lo pegamos en el nuevo
+            ctx.drawImage(
+                canvas, 
+                0, currentY, imgWidthPx, sHeight, // Fuente
+                0, 0, imgWidthPx, sHeight         // Destino
+            );
+            
+            const pageData = tempCanvas.toDataURL('image/jpeg', 0.9);
+            pdf.addImage(pageData, 'JPEG', 0, 0, pageWidth, pageHeight);
+            
+            currentY += pageHeightPx;
+        }
+        
+        return pdf.output('arraybuffer');
+    }
+</script>
+</body>
+</html>
